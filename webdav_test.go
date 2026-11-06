@@ -557,3 +557,67 @@ func TestCopyDirCreator(t *testing.T) {
 		t.Errorf("refused copy: status %d, err %v", status, err)
 	}
 }
+
+type transferErrorFile struct {
+	File
+	errs *[]error
+}
+
+func (f *transferErrorFile) TransferError(err error) {
+	*f.errs = append(*f.errs, err)
+}
+
+type transferErrorFS struct {
+	FileSystem
+	errs []error
+}
+
+func (fs *transferErrorFS) OpenFile(ctx context.Context, name string, flag int, perm os.FileMode) (File, error) {
+	f, err := fs.FileSystem.OpenFile(ctx, name, flag, perm)
+	if err != nil {
+		return nil, err
+	}
+	return &transferErrorFile{File: f, errs: &fs.errs}, nil
+}
+
+type failingWriter struct {
+	*httptest.ResponseRecorder
+	remaining int
+}
+
+func (w *failingWriter) Write(p []byte) (int, error) {
+	if len(p) > w.remaining {
+		return 0, errors.New("client connection lost")
+	}
+	w.remaining -= len(p)
+	return w.ResponseRecorder.Write(p)
+}
+
+func TestGetTransferError(t *testing.T) {
+	ctx := context.Background()
+	fs := &transferErrorFS{FileSystem: NewMemFS()}
+	f, err := fs.FileSystem.OpenFile(ctx, "/a", os.O_RDWR|os.O_CREATE, 0666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(make([]byte, 256*1024)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{
+		FileSystem: fs,
+		LockSystem: NewMemLS(),
+	}
+
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/a", nil))
+	if len(fs.errs) != 0 {
+		t.Fatalf("complete GET: got transfer errors %v", fs.errs)
+	}
+	w := &failingWriter{ResponseRecorder: httptest.NewRecorder(), remaining: 64 * 1024}
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/a", nil))
+	if len(fs.errs) != 1 || fs.errs[0].Error() != "client connection lost" {
+		t.Fatalf("interrupted GET: got transfer errors %v, want the write error", fs.errs)
+	}
+}

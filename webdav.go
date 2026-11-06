@@ -332,8 +332,31 @@ func (h *Handler) handleGetHeadPost(w http.ResponseWriter, r *http.Request) (sta
 			w.Header().Set("Content-Type", ctype)
 		}
 	}
-	http.ServeContent(w, r, reqPath, fi.ModTime(), f)
+	ew := &writeErrorRecorder{ResponseWriter: w}
+	http.ServeContent(ew, r, reqPath, fi.ModTime(), f)
+	if ew.err != nil {
+		if h, ok := f.(TransferErrorHandler); ok {
+			h.TransferError(ew.err)
+		}
+	}
 	return 0, nil
+}
+
+type writeErrorRecorder struct {
+	http.ResponseWriter
+	err error
+}
+
+func (w *writeErrorRecorder) Write(p []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(p)
+	if err != nil && w.err == nil {
+		w.err = err
+	}
+	return n, err
+}
+
+func (w *writeErrorRecorder) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
 }
 
 func (h *Handler) handleDelete(_ http.ResponseWriter, r *http.Request) (status int, err error) {

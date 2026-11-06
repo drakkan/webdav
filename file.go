@@ -82,8 +82,8 @@ type FileDirLister interface {
 	ReadDir() (DirLister, error)
 }
 
-// TransferErrorHandler is an optional interface invoked by the PUT handler
-// when the request body cannot be fully transferred.
+// TransferErrorHandler is an optional interface invoked before closing the file
+// when a PUT body cannot be fully read or a GET response cannot be fully written.
 type TransferErrorHandler interface {
 	TransferError(err error)
 }
