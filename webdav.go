@@ -43,6 +43,11 @@ type Handler struct {
 	// Logger is an optional error logger. If non-nil, it will be called
 	// for all HTTP requests.
 	Logger func(*http.Request, int, error)
+	// ErrorStatus is an optional mapping from errors to response statuses.
+	// If non-nil, it is called for each request that fails with an error and
+	// a status of 400 or above; a non-zero return replaces that status, also
+	// in the value passed to Logger.
+	ErrorStatus func(error) int
 }
 
 func (h *Handler) stripPrefix(p string) (string, int, error) {
@@ -86,6 +91,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if err != nil && status >= http.StatusBadRequest && h.ErrorStatus != nil {
+		if s := h.ErrorStatus(err); s != 0 {
+			status = s
+		}
+	}
 	if status != 0 {
 		w.WriteHeader(status)
 		if status != http.StatusNoContent {

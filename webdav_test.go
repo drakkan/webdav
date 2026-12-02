@@ -621,3 +621,123 @@ func TestGetTransferError(t *testing.T) {
 		t.Fatalf("interrupted GET: got transfer errors %v, want the write error", fs.errs)
 	}
 }
+
+var (
+	errBusy = errors.New("too many transfers")
+	errFull = errors.New("storage full")
+)
+
+type fullFile struct {
+	File
+}
+
+func (f *fullFile) Write([]byte) (int, error) {
+	return 0, fmt.Errorf("write: %w", errFull)
+}
+
+type errorStatusFS struct {
+	FileSystem
+}
+
+func (fs *errorStatusFS) OpenFile(ctx context.Context, name string, flag int, perm os.FileMode) (File, error) {
+	switch name {
+	case "/busy":
+		return nil, fmt.Errorf("open: %w", errBusy)
+	case "/full":
+		f, err := fs.FileSystem.OpenFile(ctx, name, flag, perm)
+		if err != nil {
+			return nil, err
+		}
+		return &fullFile{File: f}, nil
+	}
+	return fs.FileSystem.OpenFile(ctx, name, flag, perm)
+}
+
+func TestErrorStatus(t *testing.T) {
+	ctx := context.Background()
+	fs := &errorStatusFS{FileSystem: NewMemFS()}
+	f, err := fs.OpenFile(ctx, "/a", os.O_RDWR|os.O_CREATE, 0666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte("content")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var calls int
+	var loggedStatus int
+	h := &Handler{
+		FileSystem: fs,
+		LockSystem: NewMemLS(),
+		Logger: func(_ *http.Request, status int, _ error) {
+			loggedStatus = status
+		},
+	}
+	errorStatus := func(err error) int {
+		calls++
+		switch {
+		case errors.Is(err, errBusy):
+			return http.StatusTooManyRequests
+		case errors.Is(err, errFull):
+			return StatusInsufficientStorage
+		}
+		return 0
+	}
+	serve := func(method, name string) int {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(method, name, strings.NewReader("body")))
+		if w.Code >= http.StatusBadRequest && loggedStatus != w.Code {
+			t.Errorf("%s %s: logged status %d, sent %d", method, name, loggedStatus, w.Code)
+		}
+		return w.Code
+	}
+
+	testCases := []struct {
+		method string
+		name   string
+		want   int
+	}{
+		{http.MethodGet, "/busy", http.StatusNotFound},
+		{http.MethodPut, "/busy", http.StatusNotFound},
+		{http.MethodPut, "/full", http.StatusMethodNotAllowed},
+	}
+	for _, tc := range testCases {
+		if got := serve(tc.method, tc.name); got != tc.want {
+			t.Errorf("without ErrorStatus, %s %s: got %d, want %d", tc.method, tc.name, got, tc.want)
+		}
+	}
+
+	h.ErrorStatus = errorStatus
+	testCases = []struct {
+		method string
+		name   string
+		want   int
+	}{
+		{http.MethodGet, "/busy", http.StatusTooManyRequests},
+		{http.MethodHead, "/busy", http.StatusTooManyRequests},
+		{http.MethodPut, "/busy", http.StatusTooManyRequests},
+		{http.MethodPut, "/full", StatusInsufficientStorage},
+		{http.MethodGet, "/missing", http.StatusNotFound},
+	}
+	for _, tc := range testCases {
+		if got := serve(tc.method, tc.name); got != tc.want {
+			t.Errorf("%s %s: got %d, want %d", tc.method, tc.name, got, tc.want)
+		}
+	}
+	if calls != len(testCases) {
+		t.Errorf("ErrorStatus called %d times, want %d", calls, len(testCases))
+	}
+
+	calls = 0
+	if got := serve(http.MethodGet, "/a"); got != http.StatusOK {
+		t.Errorf("GET /a: got %d, want %d", got, http.StatusOK)
+	}
+	if got := serve(http.MethodPut, "/b"); got != http.StatusCreated {
+		t.Errorf("PUT /b: got %d, want %d", got, http.StatusCreated)
+	}
+	if calls != 0 {
+		t.Errorf("ErrorStatus called %d times for successful requests", calls)
+	}
+}
