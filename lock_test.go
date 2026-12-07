@@ -1111,3 +1111,139 @@ func TestWalkFSRecursionGuard(t *testing.T) {
 		t.Fatalf("visited %d nodes, want %d (the guard should fire on the next call)", visited, maxWalkRecursion)
 	}
 }
+
+func TestMemLSGetByNameAncestors(t *testing.T) {
+	now := time.Now()
+	ls := NewMemLS()
+	token, err := ls.Create(now, LockDetails{Root: "/a/b", Duration: -1})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	for _, name := range []string{"/a/b", "/a/b/c", "/a/b/c/d"} {
+		gotToken, _, ld, err := ls.GetByName(name)
+		if err != nil || gotToken != token || ld.Root != "/a/b" {
+			t.Fatalf("GetByName(%q): got %q %q %v, want %q /a/b", name, gotToken, ld.Root, err, token)
+		}
+	}
+	for _, name := range []string{"/", "/a", "/ab", "/x/y"} {
+		if _, _, _, err := ls.GetByName(name); err != ErrNoSuchLock {
+			t.Fatalf("GetByName(%q): got %v, want %v", name, err, ErrNoSuchLock)
+		}
+	}
+	ls = NewMemLS()
+	token, err = ls.Create(now, LockDetails{Root: "/", Duration: -1})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	for _, name := range []string{"/", "/a", "/a/b"} {
+		gotToken, _, ld, err := ls.GetByName(name)
+		if err != nil || gotToken != token || ld.Root != "/" {
+			t.Fatalf("GetByName(%q): got %q %q %v, want %q /", name, gotToken, ld.Root, err, token)
+		}
+	}
+}
+
+func TestHandlerCleanPath(t *testing.T) {
+	ls := NewMemLS()
+	h := &Handler{
+		Prefix:     "/dav",
+		FileSystem: NewMemFS(),
+		LockSystem: ls,
+		CleanPath: func(p string) string {
+			return slashClean(strings.ReplaceAll(p, "\\", "/"))
+		},
+	}
+	for _, tc := range []struct {
+		p      string
+		want   string
+		status int
+	}{
+		{"/dav/a\\b", "/a/b", http.StatusOK},
+		{"/dav/x\\..\\a\\b", "/a/b", http.StatusOK},
+		{"/dav", "/", http.StatusOK},
+		{"/other\\a", "/other\\a", http.StatusNotFound},
+	} {
+		got, status, _ := h.stripPrefix(tc.p)
+		if got != tc.want || status != tc.status {
+			t.Fatalf("stripPrefix(%q): got %q %d, want %q %d", tc.p, got, status, tc.want, tc.status)
+		}
+	}
+
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	res := doLockRequest(t, srv, "/dav/x%5C..%5Cfile", lockBody, "Second-3600")
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusCreated {
+		t.Fatalf("LOCK: got status %d", res.StatusCode)
+	}
+	if _, _, ld, err := ls.GetByName("/file"); err != nil || ld.Root != "/file" {
+		t.Fatalf("GetByName: got %q %v, want /file", ld.Root, err)
+	}
+}
+
+var walkToRootSeeds = []string{
+	"", "/", "a", "/a", "/a/b", "a/b/c", "//a//b/", "/a/./b/../c", "..", "/../a",
+	"/a/..", "\\a", "/\\a/b\\", "/a/b/", ".", "./a", "\xff/\xfe", "/ab/a",
+}
+
+// FuzzWalkToRoot checks that walkToRoot visits the same names as path.Dir
+// for the names cleaned by slashClean
+func FuzzWalkToRoot(f *testing.F) {
+	for _, s := range walkToRootSeeds {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		name := slashClean(s)
+		var want []string
+		for p := name; ; p = path.Dir(p) {
+			want = append(want, p)
+			if p == "/" {
+				break
+			}
+		}
+		var got []string
+		walkToRoot(name, func(name0 string, first bool) bool {
+			if first != (len(got) == 0) {
+				t.Fatalf("name %q: first %t with %d names visited", name, first, len(got))
+			}
+			got = append(got, name0)
+			return true
+		})
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("name %q: got %q, want %q", name, got, want)
+		}
+	})
+}
+
+// FuzzMemLSGetByName checks GetByName against a lookup that walks the
+// parents using path.Dir
+func FuzzMemLSGetByName(f *testing.F) {
+	for _, s := range walkToRootSeeds {
+		f.Add("/a/b", "/x", s)
+		f.Add(s, "/a", "/a/b/c")
+		f.Add("/", s, s+"/x")
+	}
+	f.Fuzz(func(t *testing.T, root0, root1, name string) {
+		m := NewMemLS().(*memLS)
+		now := time.Now()
+		for _, root := range []string{root0, root1} {
+			_, _ = m.Create(now, LockDetails{Root: root, Duration: -1, ZeroDepth: true})
+		}
+		var wantToken string
+		wantErr := ErrNoSuchLock
+		for p := slashClean(name); ; p = path.Dir(p) {
+			if n := m.byName[p]; n != nil && n.token != "" {
+				wantToken, wantErr = n.token, nil
+				break
+			}
+			if p == "/" {
+				break
+			}
+		}
+		token, _, _, err := m.GetByName(name)
+		if token != wantToken || err != wantErr {
+			t.Fatalf("roots %q %q, name %q: got %q %v, want %q %v", root0, root1, name, token, err, wantToken, wantErr)
+		}
+	})
+}

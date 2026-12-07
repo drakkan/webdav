@@ -192,6 +192,34 @@ func TestReadPropfind(t *testing.T) {
 			Include: propfindProps{xml.Name{Space: "DAV:", Local: "displayname"}},
 		},
 	}, {
+		desc: "propfind: duplicate props",
+		input: "" +
+			"<A:propfind xmlns:A='DAV:' xmlns:B='urn:b'>\n" +
+			"  <A:prop><A:lockdiscovery/><A:displayname/><A:lockdiscovery/><B:displayname/><A:displayname/></A:prop>\n" +
+			"</A:propfind>",
+		wantPF: propfind{
+			XMLName: ixml.Name{Space: "DAV:", Local: "propfind"},
+			Prop: propfindProps{
+				xml.Name{Space: "DAV:", Local: "lockdiscovery"},
+				xml.Name{Space: "DAV:", Local: "displayname"},
+				xml.Name{Space: "urn:b", Local: "displayname"},
+			},
+		},
+	}, {
+		desc: "propfind: duplicate props in multiple prop elements",
+		input: "" +
+			"<A:propfind xmlns:A='DAV:'>\n" +
+			"  <A:prop><A:lockdiscovery/></A:prop>\n" +
+			"  <A:prop><A:lockdiscovery/><A:displayname/></A:prop>\n" +
+			"</A:propfind>",
+		wantPF: propfind{
+			XMLName: ixml.Name{Space: "DAV:", Local: "propfind"},
+			Prop: propfindProps{
+				xml.Name{Space: "DAV:", Local: "lockdiscovery"},
+				xml.Name{Space: "DAV:", Local: "displayname"},
+			},
+		},
+	}, {
 		desc: "propfind: propfind",
 		input: "" +
 			"<A:propfind xmlns:A='DAV:'>\n" +
@@ -902,4 +930,28 @@ func (a byName) Less(i, j int) bool {
 		return a[i].Name.Space < a[j].Name.Space
 	}
 	return a[i].Name.Local < a[j].Name.Local
+}
+
+func TestReadPropfindMaxProps(t *testing.T) {
+	propfindBody := func(n, distinct int) string {
+		var b strings.Builder
+		b.WriteString(`<A:propfind xmlns:A="DAV:"><A:prop>`)
+		for i := 0; i < n; i++ {
+			fmt.Fprintf(&b, "<A:p%d/>", i%distinct)
+		}
+		b.WriteString(`</A:prop></A:propfind>`)
+		return b.String()
+	}
+	pf, status, err := readPropfind(strings.NewReader(propfindBody(maxPropfindProps, maxPropfindProps)))
+	if err != nil || status != 0 || len(pf.Prop) != maxPropfindProps {
+		t.Fatalf("max props: got %d props, status %d, err %v", len(pf.Prop), status, err)
+	}
+	pf, status, err = readPropfind(strings.NewReader(propfindBody(2*maxPropfindProps, maxPropfindProps)))
+	if err != nil || status != 0 || len(pf.Prop) != maxPropfindProps {
+		t.Fatalf("max props with duplicates: got %d props, status %d, err %v", len(pf.Prop), status, err)
+	}
+	_, status, err = readPropfind(strings.NewReader(propfindBody(maxPropfindProps+1, maxPropfindProps+1)))
+	if err != errTooManyProps || status != http.StatusBadRequest {
+		t.Fatalf("too many props: got status %d, err %v", status, err)
+	}
 }

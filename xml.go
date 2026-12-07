@@ -191,6 +191,19 @@ func (pn *propfindProps) UnmarshalXML(d *ixml.Decoder, start ixml.StartElement) 
 	}
 }
 
+// unique removes the duplicate names from pn, keeping the first occurrence
+func (pn propfindProps) unique() propfindProps {
+	seen := make(map[xml.Name]bool, len(pn))
+	names := pn[:0]
+	for _, name := range pn {
+		if !seen[name] {
+			seen[name] = true
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 // http://www.webdav.org/specs/rfc4918.html#ELEMENT_propfind
 type propfind struct {
 	XMLName  ixml.Name     `xml:"DAV: propfind"`
@@ -212,6 +225,11 @@ func readPropfind(r io.Reader) (pf propfind, status int, err error) {
 			err = errInvalidPropfind
 		}
 		return propfind{}, http.StatusBadRequest, err
+	}
+	pf.Prop = pf.Prop.unique()
+	pf.Include = pf.Include.unique()
+	if len(pf.Prop) > maxPropfindProps || len(pf.Include) > maxPropfindProps {
+		return propfind{}, http.StatusBadRequest, errTooManyProps
 	}
 
 	if pf.Allprop == nil && pf.Include != nil {

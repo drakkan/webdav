@@ -48,16 +48,24 @@ type Handler struct {
 	// a status of 400 or above; a non-zero return replaces that status, also
 	// in the value passed to Logger.
 	ErrorStatus func(error) int
+	// CleanPath is an optional function to clean the resource paths. If
+	// non-nil, it is applied to the paths, after the prefix is stripped,
+	// before they are passed to the FileSystem and the LockSystem.
+	CleanPath func(string) string
 }
 
 func (h *Handler) stripPrefix(p string) (string, int, error) {
-	if h.Prefix == "" {
-		return p, http.StatusOK, nil
+	if h.Prefix != "" {
+		r := strings.TrimPrefix(p, h.Prefix)
+		if len(r) == len(p) {
+			return p, http.StatusNotFound, errPrefixMismatch
+		}
+		p = r
 	}
-	if r := strings.TrimPrefix(p, h.Prefix); len(r) < len(p) {
-		return r, http.StatusOK, nil
+	if h.CleanPath != nil {
+		p = h.CleanPath(p)
 	}
-	return p, http.StatusNotFound, errPrefixMismatch
+	return p, http.StatusOK, nil
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -937,6 +945,7 @@ var (
 	errInvalidLockInfo         = errors.New("webdav: invalid lock info")
 	errInvalidLockToken        = errors.New("webdav: invalid lock token")
 	errInvalidPropfind         = errors.New("webdav: invalid propfind")
+	errTooManyProps            = errors.New("webdav: too many properties")
 	errInvalidProppatch        = errors.New("webdav: invalid proppatch")
 	errInvalidResponse         = errors.New("webdav: invalid response")
 	errInvalidTimeout          = errors.New("webdav: invalid timeout")

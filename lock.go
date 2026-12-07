@@ -21,7 +21,6 @@ package webdav
 import (
 	"container/heap"
 	"errors"
-	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -67,6 +66,9 @@ var (
 	// body. Real clients send well under 4 KiB even when listing many
 	// properties with verbose namespace declarations.
 	maxPropfindBodySize int64 = 64 * 1024
+	// maxPropfindProps caps the number of distinct property names in a
+	// PROPFIND request.
+	maxPropfindProps = 96
 	// maxProppatchBodySize caps the size in bytes of a PROPPATCH request
 	// body. Each property's <prop> InnerXML is captured verbatim and may
 	// be persisted by FileSystem implementations that satisfy
@@ -396,17 +398,18 @@ func (m *memLS) GetByName(name string) (string, time.Time, LockDetails, error) {
 	defer m.mu.Unlock()
 	m.collectExpiredNodes(time.Now())
 
-	name = slashClean(name)
-	for {
-		n := m.byName[name]
-		if n != nil && n.token != "" {
-			return n.token, n.expiry, n.details, nil
+	var n *memLSNode
+	walkToRoot(slashClean(name), func(name0 string, first bool) bool {
+		if node := m.byName[name0]; node != nil && node.token != "" {
+			n = node
+			return false
 		}
-		if name == "/" {
-			return "", time.Time{}, LockDetails{}, ErrNoSuchLock
-		}
-		name = path.Dir(name)
+		return true
+	})
+	if n == nil {
+		return "", time.Time{}, LockDetails{}, ErrNoSuchLock
 	}
+	return n.token, n.expiry, n.details, nil
 }
 
 func (m *memLS) canCreate(name string, zeroDepth bool) bool {
