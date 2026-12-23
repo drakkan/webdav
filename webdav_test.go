@@ -593,6 +593,96 @@ func (w *failingWriter) Write(p []byte) (int, error) {
 	return w.ResponseRecorder.Write(p)
 }
 
+type copyErrorFile struct {
+	File
+	fs   *copyErrorFS
+	name string
+}
+
+func (f *copyErrorFile) Read(p []byte) (int, error) {
+	n, err := f.File.Read(p)
+	if err == io.EOF && f.fs.readErr != nil {
+		err = f.fs.readErr
+	}
+	return n, err
+}
+
+func (f *copyErrorFile) Write(p []byte) (int, error) {
+	if f.fs.writeErr != nil {
+		return 0, f.fs.writeErr
+	}
+	return f.File.Write(p)
+}
+
+func (f *copyErrorFile) TransferError(err error) {
+	f.fs.events = append(f.fs.events, f.name+": "+err.Error())
+}
+
+func (f *copyErrorFile) Close() error {
+	f.fs.events = append(f.fs.events, f.name+": close")
+	return f.File.Close()
+}
+
+type copyErrorFS struct {
+	FileSystem
+	readErr  error
+	writeErr error
+	events   []string
+}
+
+func (fs *copyErrorFS) OpenFile(ctx context.Context, name string, flag int, perm os.FileMode) (File, error) {
+	f, err := fs.FileSystem.OpenFile(ctx, name, flag, perm)
+	if err != nil {
+		return nil, err
+	}
+	return &copyErrorFile{File: f, fs: fs, name: name}, nil
+}
+
+func TestCopyTransferError(t *testing.T) {
+	ctx := context.Background()
+	fs := &copyErrorFS{FileSystem: NewMemFS()}
+	f, err := fs.FileSystem.OpenFile(ctx, "/src", os.O_RDWR|os.O_CREATE, 0666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte("data")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if status, err := copyFiles(ctx, fs, "/src", "/dst", true, infiniteDepth, 0); err != nil || status != http.StatusCreated {
+		t.Fatalf("complete copy: status %d, err %v", status, err)
+	}
+	if want := []string{"/dst: close", "/src: close"}; !reflect.DeepEqual(fs.events, want) {
+		t.Fatalf("complete copy: got events %v, want %v", fs.events, want)
+	}
+
+	readErr := errors.New("read error")
+	writeErr := errors.New("write error")
+	for _, tt := range []struct {
+		readErr, writeErr, want error
+	}{
+		{readErr: readErr, want: readErr},
+		{writeErr: writeErr, want: writeErr},
+	} {
+		fs.events = nil
+		fs.readErr = tt.readErr
+		fs.writeErr = tt.writeErr
+		status, err := copyFiles(ctx, fs, "/src", "/dst", true, infiniteDepth, 0)
+		if !errors.Is(err, tt.want) || status != http.StatusInternalServerError {
+			t.Fatalf("%v: status %d, err %v", tt.want, status, err)
+		}
+		// both files are informed before they are closed
+		want := []string{"/dst: " + tt.want.Error(), "/src: copy interrupted: " + tt.want.Error(),
+			"/dst: close", "/src: close"}
+		if !reflect.DeepEqual(fs.events, want) {
+			t.Fatalf("%v: got events %v, want %v", tt.want, fs.events, want)
+		}
+	}
+}
+
 func TestGetTransferError(t *testing.T) {
 	ctx := context.Background()
 	fs := &transferErrorFS{FileSystem: NewMemFS()}
