@@ -550,7 +550,7 @@ func (h *Handler) handleCopyMove(_ http.ResponseWriter, r *http.Request) (status
 				return http.StatusBadRequest, errInvalidDepth
 			}
 		}
-		return copyFiles(ctx, h.FileSystem, src, dst, r.Header.Get("Overwrite") != "F", depth, 0)
+		return copyFiles(ctx, h.FileSystem, src, dst, !strings.EqualFold(r.Header.Get("Overwrite"), "F"), depth, 0)
 	}
 
 	release, status, err := h.confirmLocks(r, src, dst)
@@ -567,7 +567,7 @@ func (h *Handler) handleCopyMove(_ http.ResponseWriter, r *http.Request) (status
 			return http.StatusBadRequest, errInvalidDepth
 		}
 	}
-	status, err = moveFiles(ctx, h.FileSystem, src, dst, r.Header.Get("Overwrite") == "T")
+	status, err = moveFiles(ctx, h.FileSystem, src, dst, !strings.EqualFold(r.Header.Get("Overwrite"), "F"))
 	if status < 200 || status > 300 {
 		return status, err
 	}

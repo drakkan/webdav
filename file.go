@@ -666,6 +666,9 @@ func moveFiles(ctx context.Context, fs FileSystem, src, dst string, overwrite bo
 		}
 		created = true
 	} else if overwrite {
+		if _, err := fs.Stat(ctx, src); os.IsNotExist(err) {
+			return http.StatusNotFound, err
+		}
 		// Section 9.9.3 says that "If a resource exists at the destination
 		// and the Overwrite header is "T", then prior to performing the move,
 		// the server must perform a DELETE with "Depth: infinity" on the
@@ -677,6 +680,11 @@ func moveFiles(ctx context.Context, fs FileSystem, src, dst string, overwrite bo
 		return http.StatusPreconditionFailed, os.ErrExist
 	}
 	if err := fs.Rename(ctx, src, dst); err != nil {
+		if created {
+			if _, err := fs.Stat(ctx, src); os.IsNotExist(err) {
+				return http.StatusNotFound, err
+			}
+		}
 		return http.StatusForbidden, err
 	}
 	if created {

@@ -327,6 +327,7 @@ func testFS(t *testing.T, fs FileSystem) {
 		"  find / /a /b /d /d/m",
 		"move__ o=F /b /c want ok",
 		"  stat /b want errNotExist",
+		"move__ o=T /b /c want errNotExist",
 		"  stat /c want 2",
 		"  stat /d/m want dir",
 		"  stat /d/n want errNotExist",

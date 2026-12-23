@@ -519,6 +519,58 @@ func TestCopyMoveValidator(t *testing.T) {
 	}
 }
 
+func TestCopyMoveStatus(t *testing.T) {
+	ctx := context.Background()
+	testCases := []struct {
+		method, src, dst, overwrite string
+		wantStatus                  int
+		wantFiles                   string
+	}{
+		{"MOVE", "/a", "/new", "", http.StatusCreated, "/ /b /dir /dir/f /new"},
+		{"MOVE", "/a", "/b", "", http.StatusNoContent, "/ /b /dir /dir/f"},
+		{"MOVE", "/a", "/b", "T", http.StatusNoContent, "/ /b /dir /dir/f"},
+		{"MOVE", "/a", "/b", "F", http.StatusPreconditionFailed, "/ /a /b /dir /dir/f"},
+		{"MOVE", "/a", "/b", "f", http.StatusPreconditionFailed, "/ /a /b /dir /dir/f"},
+		{"MOVE", "/a", "/dir", "", http.StatusNoContent, "/ /b /dir"},
+		{"MOVE", "/a", "/dir", "F", http.StatusPreconditionFailed, "/ /a /b /dir /dir/f"},
+		{"MOVE", "/a", "/missing/a", "", http.StatusForbidden, "/ /a /b /dir /dir/f"},
+		{"MOVE", "/missing", "/b", "", http.StatusNotFound, "/ /a /b /dir /dir/f"},
+		{"MOVE", "/missing", "/new", "", http.StatusNotFound, "/ /a /b /dir /dir/f"},
+		{"COPY", "/a", "/dir", "", http.StatusNoContent, "/ /a /b /dir"},
+		{"COPY", "/a", "/dir", "F", http.StatusPreconditionFailed, "/ /a /b /dir /dir/f"},
+		{"COPY", "/a", "/dir", "f", http.StatusPreconditionFailed, "/ /a /b /dir /dir/f"},
+	}
+	for _, tc := range testCases {
+		name := fmt.Sprintf("%s %s %s Overwrite=%q", tc.method, tc.src, tc.dst, tc.overwrite)
+		fs, err := buildTestFS([]string{"mkdir /dir", "touch /a", "touch /b", "touch /dir/f"})
+		if err != nil {
+			t.Fatalf("%s: cannot create test filesystem: %v", name, err)
+		}
+		h := &Handler{
+			FileSystem: fs,
+			LockSystem: NewMemLS(),
+		}
+		req := httptest.NewRequest(tc.method, tc.src, nil)
+		req.Header.Set("Destination", tc.dst)
+		if tc.overwrite != "" {
+			req.Header.Set("Overwrite", tc.overwrite)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != tc.wantStatus {
+			t.Errorf("%s: got status %d, want %d", name, rec.Code, tc.wantStatus)
+		}
+		files, err := find(ctx, nil, fs, "/")
+		if err != nil {
+			t.Fatalf("%s: find: %v", name, err)
+		}
+		sort.Strings(files)
+		if got := strings.Join(files, " "); got != tc.wantFiles {
+			t.Errorf("%s: got files %s, want %s", name, got, tc.wantFiles)
+		}
+	}
+}
+
 type dirCreatingFS struct {
 	FileSystem
 	calls []string
