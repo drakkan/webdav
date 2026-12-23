@@ -620,6 +620,9 @@ func (f *copyErrorFile) TransferError(err error) {
 
 func (f *copyErrorFile) Close() error {
 	f.fs.events = append(f.fs.events, f.name+": close")
+	if f.fs.closeErr != nil {
+		return f.fs.closeErr
+	}
 	return f.File.Close()
 }
 
@@ -627,6 +630,7 @@ type copyErrorFS struct {
 	FileSystem
 	readErr  error
 	writeErr error
+	closeErr error
 	events   []string
 }
 
@@ -661,22 +665,27 @@ func TestCopyTransferError(t *testing.T) {
 
 	readErr := errors.New("read error")
 	writeErr := errors.New("write error")
+	closeErr := errors.New("close error")
 	for _, tt := range []struct {
-		readErr, writeErr, want error
+		readErr, writeErr, closeErr, want error
 	}{
-		{readErr: readErr, want: readErr},
+		{readErr: readErr, closeErr: closeErr, want: readErr},
 		{writeErr: writeErr, want: writeErr},
+		{closeErr: closeErr, want: closeErr},
 	} {
 		fs.events = nil
 		fs.readErr = tt.readErr
 		fs.writeErr = tt.writeErr
+		fs.closeErr = tt.closeErr
 		status, err := copyFiles(ctx, fs, "/src", "/dst", true, infiniteDepth, 0)
 		if !errors.Is(err, tt.want) || status != http.StatusInternalServerError {
 			t.Fatalf("%v: status %d, err %v", tt.want, status, err)
 		}
-		// both files are informed before they are closed
-		want := []string{"/dst: " + tt.want.Error(), "/src: copy interrupted: " + tt.want.Error(),
-			"/dst: close", "/src: close"}
+		// the source is informed after closing the destination
+		want := []string{"/dst: close", "/src: copy interrupted: " + tt.want.Error(), "/src: close"}
+		if tt.want != closeErr {
+			want = append([]string{"/dst: " + tt.want.Error()}, want...)
+		}
 		if !reflect.DeepEqual(fs.events, want) {
 			t.Fatalf("%v: got events %v, want %v", tt.want, fs.events, want)
 		}

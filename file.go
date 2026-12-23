@@ -85,7 +85,8 @@ type FileDirLister interface {
 
 // TransferErrorHandler is an optional interface invoked before closing the file
 // when a PUT body cannot be fully read, a GET response cannot be fully written or
-// a COPY is interrupted, in this case it is invoked for both files.
+// a COPY fails once both files are open: the source is always informed, the
+// destination only if its content is incomplete.
 type TransferErrorHandler interface {
 	TransferError(err error)
 }
@@ -834,20 +835,16 @@ func copyTree(ctx context.Context, fs FileSystem, srcRoot, dstRoot, src, dst str
 			if h, ok := dstFile.(TransferErrorHandler); ok {
 				h.TransferError(copyErr)
 			}
-			if h, ok := srcFile.(TransferErrorHandler); ok {
-				h.TransferError(fmt.Errorf("copy interrupted: %v", copyErr))
-			}
 		}
 		propsErr := copyProps(dstFile, srcFile)
 		closeErr := dstFile.Close()
-		if copyErr != nil {
-			return http.StatusInternalServerError, copyErr
-		}
-		if propsErr != nil {
-			return http.StatusInternalServerError, propsErr
-		}
-		if closeErr != nil {
-			return http.StatusInternalServerError, closeErr
+		for _, err := range []error{copyErr, propsErr, closeErr} {
+			if err != nil {
+				if h, ok := srcFile.(TransferErrorHandler); ok {
+					h.TransferError(fmt.Errorf("copy interrupted: %v", err))
+				}
+				return http.StatusInternalServerError, err
+			}
 		}
 	}
 
