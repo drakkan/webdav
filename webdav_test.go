@@ -571,6 +571,64 @@ func TestCopyMoveStatus(t *testing.T) {
 	}
 }
 
+func TestCopyMoveOverwriteHeader(t *testing.T) {
+	ctx := context.Background()
+	const unchanged = "/ /a /b"
+	testCases := []struct {
+		overwrite  []string
+		wantStatus int
+		wantFiles  map[string]string
+	}{
+		{nil, http.StatusNoContent, map[string]string{"MOVE": "/ /b"}},
+		{[]string{"T"}, http.StatusNoContent, map[string]string{"MOVE": "/ /b"}},
+		{[]string{"t"}, http.StatusNoContent, map[string]string{"MOVE": "/ /b"}},
+		{[]string{"F"}, http.StatusPreconditionFailed, nil},
+		{[]string{"f"}, http.StatusPreconditionFailed, nil},
+		{[]string{""}, http.StatusBadRequest, nil},
+		{[]string{"false"}, http.StatusBadRequest, nil},
+		{[]string{"true"}, http.StatusBadRequest, nil},
+		{[]string{"0"}, http.StatusBadRequest, nil},
+		{[]string{"TF"}, http.StatusBadRequest, nil},
+		{[]string{"F", "T"}, http.StatusBadRequest, nil},
+		{[]string{"T", "T"}, http.StatusBadRequest, nil},
+	}
+	for _, method := range []string{"COPY", "MOVE"} {
+		for _, tc := range testCases {
+			name := fmt.Sprintf("%s Overwrite=%q", method, tc.overwrite)
+			fs, err := buildTestFS([]string{"touch /a", "touch /b"})
+			if err != nil {
+				t.Fatalf("%s: cannot create test filesystem: %v", name, err)
+			}
+			h := &Handler{
+				FileSystem: fs,
+				LockSystem: NewMemLS(),
+			}
+			req := httptest.NewRequest(method, "/a", nil)
+			req.Header.Set("Destination", "/b")
+			for _, v := range tc.overwrite {
+				req.Header.Add("Overwrite", v)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.wantStatus {
+				t.Errorf("%s: got status %d, want %d", name, rec.Code, tc.wantStatus)
+			}
+			wantFiles := unchanged
+			if files, ok := tc.wantFiles[method]; ok {
+				wantFiles = files
+			}
+			files, err := find(ctx, nil, fs, "/")
+			if err != nil {
+				t.Fatalf("%s: find: %v", name, err)
+			}
+			sort.Strings(files)
+			if got := strings.Join(files, " "); got != wantFiles {
+				t.Errorf("%s: got files %s, want %s", name, got, wantFiles)
+			}
+		}
+	}
+}
+
 type dirCreatingFS struct {
 	FileSystem
 	calls []string

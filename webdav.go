@@ -518,6 +518,10 @@ func (h *Handler) handleCopyMove(_ http.ResponseWriter, r *http.Request) (status
 	if dst == src {
 		return http.StatusForbidden, errDestinationEqualsSource
 	}
+	overwrite, err := parseOverwrite(r)
+	if err != nil {
+		return http.StatusBadRequest, err
+	}
 
 	ctx := r.Context()
 
@@ -550,7 +554,7 @@ func (h *Handler) handleCopyMove(_ http.ResponseWriter, r *http.Request) (status
 				return http.StatusBadRequest, errInvalidDepth
 			}
 		}
-		return copyFiles(ctx, h.FileSystem, src, dst, !strings.EqualFold(r.Header.Get("Overwrite"), "F"), depth, 0)
+		return copyFiles(ctx, h.FileSystem, src, dst, overwrite, depth, 0)
 	}
 
 	release, status, err := h.confirmLocks(r, src, dst)
@@ -567,7 +571,7 @@ func (h *Handler) handleCopyMove(_ http.ResponseWriter, r *http.Request) (status
 			return http.StatusBadRequest, errInvalidDepth
 		}
 	}
-	status, err = moveFiles(ctx, h.FileSystem, src, dst, !strings.EqualFold(r.Header.Get("Overwrite"), "F"))
+	status, err = moveFiles(ctx, h.FileSystem, src, dst, overwrite)
 	if status < 200 || status > 300 {
 		return status, err
 	}
@@ -578,6 +582,24 @@ func (h *Handler) handleCopyMove(_ http.ResponseWriter, r *http.Request) (status
 	}
 
 	return status, err
+}
+
+// parseOverwrite returns the value of the Overwrite header. Section 10.6 says
+// that a request without the header is handled as if its value is "T".
+func parseOverwrite(r *http.Request) (bool, error) {
+	values := r.Header.Values("Overwrite")
+	if len(values) == 0 {
+		return true, nil
+	}
+	if len(values) == 1 {
+		switch values[0] {
+		case "T", "t":
+			return true, nil
+		case "F", "f":
+			return false, nil
+		}
+	}
+	return false, errInvalidOverwrite
 }
 
 func (h *Handler) handleLock(w http.ResponseWriter, r *http.Request) (retStatus int, retErr error) {
@@ -944,6 +966,7 @@ var (
 	errInvalidIfHeader         = errors.New("webdav: invalid If header")
 	errInvalidLockInfo         = errors.New("webdav: invalid lock info")
 	errInvalidLockToken        = errors.New("webdav: invalid lock token")
+	errInvalidOverwrite        = errors.New("webdav: invalid overwrite")
 	errInvalidPropfind         = errors.New("webdav: invalid propfind")
 	errTooManyProps            = errors.New("webdav: too many properties")
 	errInvalidProppatch        = errors.New("webdav: invalid proppatch")
